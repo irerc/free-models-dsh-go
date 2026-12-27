@@ -1,0 +1,58 @@
+{
+  "name": "local-free-models-dsh-go",
+  "version": "0.1.1",
+  "type": "module",
+  "description": "DSH Go native Free Models panel: composer strip + panel with overview, models, vendors, quota and TPS tabs; reads local TPS/quota ledgers and the model catalog cache. Works alongside dsh-free-models-suite.",
+  "main": "lib/index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0 || >=0.3.0-alpha.1 <0.4.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "免费模型",
+      "en": "Free models"
+    },
+    "icon": "model",
+    "contributes": {
+      "composer.strip": [
+        {
+          "id": "free-models",
+          "icon": "model",
+          "panel": "overview"
+        }
+      ],
+      "panels": [
+        {
+          "id": "overview",
+          "title": {
+            "zh": "免费模型总览",
+            "en": "Free models"
+          },
+          "icon": "model",
+          "placement": [
+            "session.tab",
+            "features"
+          ]
+        }
+      ]
+    }
+  },
+  "license": "MIT",
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/irerc/dsh-free-models-dsh-go.git"
+  },
+  "homepage": "https://github.com/irerc/dsh-free-models-dsh-go"
+}

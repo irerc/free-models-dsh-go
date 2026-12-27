@@ -1,0 +1,4 @@
+# DSH Go 原生插件行：id 与 package.json 的 name 一致。
+- insert:
+    - id: local-free-models-dsh-go
+      name: local-free-models-dsh-go
