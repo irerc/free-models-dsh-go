@@ -1,2 +1,4 @@
 *.tgz
 node_modules/
+
+CONTRACT-0.3.md

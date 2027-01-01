@@ -1,8 +1,8 @@
 {
   "name": "local-free-models-dsh-go",
-  "version": "0.1.1",
+  "version": "0.3.0",
   "type": "module",
-  "description": "DSH Go native Free Models panel: composer strip + panel with overview, models, vendors, quota and TPS tabs; reads local TPS/quota ledgers and the model catalog cache. Works alongside dsh-free-models-suite.",
+  "description": "DSH Go native port of dsh-free-models-suite's Free Models overview: composer strip, a grouped native panel (overview/channels/routing/candidates/models/vendors/quota/tps/login/checkin/config/about), native channel sign-in through the local free-models-gateway (browser OAuth link + poll, API key, check-in), settings entries, and in-process TPS bench (no HTTP, works under DSH Go's owner guard).",
   "main": "lib/index.js",
   "dsh": {
     "bundle": {
@@ -40,6 +40,41 @@
             "features"
           ]
         }
+      ],
+      "settings.items": [
+        {
+          "id": "s_auto",
+          "group": "plugins",
+          "kind": "panel",
+          "label": {
+            "zh": "All Auto 轮换",
+            "en": "All Auto"
+          },
+          "icon": "repeat",
+          "panel": "overview"
+        },
+        {
+          "id": "s_routing",
+          "group": "plugins",
+          "kind": "panel",
+          "label": {
+            "zh": "兜底路由",
+            "en": "Fallback"
+          },
+          "icon": "workflow",
+          "panel": "overview"
+        },
+        {
+          "id": "s_channels",
+          "group": "plugins",
+          "kind": "panel",
+          "label": {
+            "zh": "通道登录",
+            "en": "Sign-in"
+          },
+          "icon": "account",
+          "panel": "overview"
+        }
       ]
     }
   },
@@ -47,6 +82,7 @@
   "files": [
     "lib",
     "cordis.patch.yml",
+    "tools",
     "README.md",
     "LICENSE"
   ],
