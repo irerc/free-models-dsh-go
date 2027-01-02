@@ -425,3 +425,275 @@ test('channelsSettingsData：网关在线时拿到真实登录态（缓存未命
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+/** 造一次「workbuddy 两区、其余四通道」的在线网关夹具（当前 locale 无关）。 */
+function channelOnlineFetch() {
+  return async (url) => {
+    const u = String(url)
+    if (u.includes('/api/channels')) {
+      return jsonResponse({
+        channels: [
+          { id: 'workbuddy', regions: [
+            { id: 'cn', auth: { state: 'logged-in', account: 'cn@example.com' } },
+            { id: 'global', auth: { state: 'logged-out' } },
+          ] },
+          { id: 'qoder', regions: [{ id: 'qoder-cn', auth: { state: 'logged-out' } }] },
+          { id: 'cursor', regions: [{ id: 'default', auth: { state: 'logged-out' } }] },
+          { id: 'kilo', regions: [{ id: 'default', auth: { state: 'anonymous' } }] },
+          { id: 'opencode', regions: [{ id: 'default', auth: { state: 'anonymous' } }] },
+        ],
+      })
+    }
+    if (u.includes('/api/status')) return jsonResponse({ version: '0.9.1', listen: { host: '127.0.0.1', port: 8787 } })
+    return jsonResponse({ error: 'not found' }, 404)
+  }
+}
+
+/** 在视图树里递归找第一个满足条件的节点。 */
+function findNode(node, pred) {
+  if (!node || typeof node !== 'object') return null
+  if (pred(node)) return node
+  const kids = Array.isArray(node.children) ? node.children : []
+  for (const k of kids) {
+    const got = findNode(k, pred)
+    if (got) return got
+  }
+  return null
+}
+
+test('视图：登录页签有 loginRegion 区域选择器；其它页签没有', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'lfm-view-region-'))
+  const prevHome = process.env.DSH_HOME
+  const prevFetch = globalThis.fetch
+  process.env.DSH_HOME = home
+  try {
+    globalThis.fetch = async () => { throw new Error('ECONNREFUSED') }
+    const { panel } = makeHost()
+    const box = captureData(panel)
+    await sleep(60)
+    // 先切到登录页签（login 属于概览组）
+    await panel.actions.tab({}, { locale: 'zh', value: { value: 'login' } })
+    await sleep(60)
+    const view = panel.view({}, { locale: 'zh' })
+    const picker = findNode(view, (n) => n.type === 'options' && n.id === 'loginRegion')
+    assert.ok(picker, '登录页签应有 loginRegion options 组件')
+    assert.deepEqual(picker.options.map((o) => o.value), ['cn', 'global'])
+    assert.deepEqual(picker.options.map((o) => o.label), ['国内', '国际'])
+    assert.equal(picker.selected && picker.selected.$ !== undefined, true)
+    // 切回总览：选择器不在
+    await panel.actions.tab({}, { locale: 'zh', value: { value: 'overview' } })
+    await sleep(40)
+    const view2 = panel.view({}, { locale: 'zh' })
+    assert.equal(findNode(view2, (n) => n.type === 'options' && n.id === 'loginRegion'), null)
+    if (typeof box.stop === 'function') box.stop()
+  } finally {
+    globalThis.fetch = prevFetch
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('视图：actions 收敛为 4 个（refresh / login:start / login:poll / bench）', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'lfm-view-actions-'))
+  const prevHome = process.env.DSH_HOME
+  const prevFetch = globalThis.fetch
+  process.env.DSH_HOME = home
+  try {
+    globalThis.fetch = async () => { throw new Error('ECONNREFUSED') }
+    const { panel } = makeHost()
+    const box = captureData(panel)
+    await sleep(50)
+    const view = panel.view({}, { locale: 'zh' })
+    const actionsNode = findNode(view, (n) => n.type === 'actions')
+    assert.ok(actionsNode, '视图应有 actions 组件')
+    const actions = actionsNode.items || []
+    assert.equal(actions.length, 4, '动作数量应为 4，实际 ' + actions.length + '：' + actions.map((a) => a.action).join(','))
+    assert.deepEqual(actions.map((a) => a.action), ['refresh', 'login:start', 'login:poll', 'bench'])
+    for (const a of actions) assert.ok(typeof a.label === 'string' && a.label.length > 0)
+    if (typeof box.stop === 'function') box.stop()
+  } finally {
+    globalThis.fetch = prevFetch
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('视图：channels / login 页签把 WorkBuddy 展开为国内、国际两行', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'lfm-view-rows-'))
+  const prevHome = process.env.DSH_HOME
+  const prevFetch = globalThis.fetch
+  process.env.DSH_HOME = home
+  try {
+    globalThis.fetch = channelOnlineFetch()
+    const { panel } = makeHost()
+    const box = captureData(panel)
+    await sleep(500)
+    for (const tab of ['channels', 'login']) {
+      await panel.actions.tab({}, { locale: 'zh', value: { value: tab } })
+      await sleep(350)
+      const rows = box.last.rows || []
+      const labels = rows.map((r) => r[0])
+      assert.ok(labels.includes('WorkBuddy·国内'), tab + ' 页签应有 WorkBuddy·国内，实际 ' + JSON.stringify(labels))
+      assert.ok(labels.includes('WorkBuddy·国际'), tab + ' 页签应有 WorkBuddy·国际，实际 ' + JSON.stringify(labels))
+      const cnRow = rows.find((r) => r[0] === 'WorkBuddy·国内')
+      const glRow = rows.find((r) => r[0] === 'WorkBuddy·国际')
+      assert.match(String(cnRow[1]), /cn@example\.com/, '国内行应带账号')
+      assert.ok(typeof glRow[1] === 'string' && glRow[1].length > 0, '国际行应有状态文字')
+      assert.ok(!rows.some((r) => r[0] === 'WorkBuddy'), '不应再出现合并行 WorkBuddy')
+    }
+    // 英文 locale 的标签（用独立的 en 捕获：同一面板的 box 只认它自己的 locale）
+    const enBox = captureData(panel, 'en-US')
+    await panel.actions.tab({}, { locale: 'en-US', value: { value: 'channels' } })
+    await sleep(400)
+    const en = enBox.last.rows || []
+    assert.ok(en.some((r) => r[0] === 'WorkBuddy·CN'), 'en 下应为 WorkBuddy·CN，实际 ' + JSON.stringify(en.map((r) => r[0])))
+    assert.ok(en.some((r) => r[0] === 'WorkBuddy·Global'), 'en 下应为 WorkBuddy·Global')
+    if (typeof enBox.stop === 'function') enBox.stop()
+    if (typeof box.stop === 'function') box.stop()
+  } finally {
+    globalThis.fetch = prevFetch
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('login:start：选 global 区域后 POST body 带 region=global', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'lfm-login-region-'))
+  const prevHome = process.env.DSH_HOME
+  const prevFetch = globalThis.fetch
+  process.env.DSH_HOME = home
+  const posts = []
+  try {
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url)
+      if (u.includes('/api/channels') && (init.method || 'GET').toUpperCase() === 'GET') {
+        return jsonResponse({ channels: [] })
+      }
+      if (u.includes('/api/channels/workbuddy/login') && (init.method || '').toUpperCase() === 'POST') {
+        let body = null
+        try { body = JSON.parse(init.body) } catch {}
+        posts.push(body)
+        return jsonResponse({ loginId: 'L-9', verificationUrl: 'https://example.com/verify/9', expiresInSec: 900 })
+      }
+      if (u.includes('/api/status')) return jsonResponse({ version: '0.9.1', listen: { host: '127.0.0.1', port: 8787 } })
+      return jsonResponse({ error: 'not found' }, 404)
+    }
+    const { panel } = makeHost()
+    const box = captureData(panel)
+    await sleep(50)
+    // 登录页签选 global（options 组件事件形状 { value: { value } }）
+    await panel.actions.loginRegion({}, { locale: 'zh', value: { value: 'global' } })
+    await sleep(30)
+    const r = await panel.actions['login:start']({}, { locale: 'zh', value: { value: 'workbuddy' } })
+    assert.equal(posts.length, 1, '应发一次登录 POST，实际 ' + posts.length)
+    assert.equal(posts[0].region, 'global', 'body 应带 region=global，实际 ' + JSON.stringify(posts[0]))
+    assert.ok(typeof r.link === 'string' && r.link.includes('verify'), '应返回授权链接')
+    if (typeof box.stop === 'function') box.stop()
+  } finally {
+    globalThis.fetch = prevFetch
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('channelsSettingsData：WorkBuddy 两区 subtitle 摘要（国内:已登录 · 国际:未登录）且 checked 按任一区', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'lfm-settings-regions-'))
+  const prevHome = process.env.DSH_HOME
+  const prevFetch = globalThis.fetch
+  process.env.DSH_HOME = home
+  try {
+    // 网关在线，但返回 401（网关在跑，拿不到登录态）→ 只剩宿主 usage 兜底
+    globalThis.fetch = channelOnlineFetch()
+    resetChannelsSettingsCache()
+    const out = await channelsSettingsData(null, { locale: 'zh' })
+    assert.equal(out.workbuddy.checked, true, '国内已登录 → checked true')
+    const sub = out.workbuddy.subtitle
+    assert.ok(typeof sub === 'string' && sub.length <= 40, 'subtitle 应 ≤40 字，实际 ' + sub.length + '：' + sub)
+    assert.match(sub, /国内:已登录/, 'subtitle 应含 国内:已登录，实际：' + sub)
+    assert.match(sub, /国际:未登录/, 'subtitle 应含 国际:未登录，实际：' + sub)
+
+    // 英文 locale：中文区域名换成英文（若通道行沿用上次缓存，则跳过该断言）
+    resetChannelsSettingsCache()
+    const enOut = await channelsSettingsData(null, { locale: 'en-US' })
+    const enSub = enOut.workbuddy.subtitle
+    assert.ok(typeof enSub === 'string' && enSub.length <= 40, 'en subtitle 应 ≤40 字，实际 ' + enSub.length + '：' + enSub)
+    // 摘要拼在 statusText（可能带账号）之后，总长按 40 字截断，只断言区域前缀已英文化
+    assert.match(enSub, /CN:signed in|CN:signed-out/, 'en subtitle 应含 CN:...，实际：' + enSub)
+    assert.match(enSub, / · Glo/, 'en subtitle 应把区域名英文化，实际：' + enSub)
+    // 注：base 的 statusText 来自 probeChannel 缓存（按首次 locale 生成），不强制英文化；
+    // 这里只校验区域摘要自身随 locale 翻译。
+
+    // 两区都未登录 → checked false
+    globalThis.fetch = async (url) => {
+      const u = String(url)
+      if (u.includes('/api/channels')) {
+        return jsonResponse({
+          channels: [
+            { id: 'workbuddy', regions: [
+              { id: 'cn', auth: { state: 'logged-out' } },
+              { id: 'global', auth: { state: 'logged-out' } },
+            ] },
+            { id: 'qoder', regions: [{ id: 'qoder-cn', auth: { state: 'logged-out' } }] },
+            { id: 'opencode', regions: [{ id: 'default', auth: { state: 'anonymous' } }] },
+          ],
+        })
+      }
+      return jsonResponse({ error: 'not found' }, 404)
+    }
+    resetChannelsSettingsCache()
+    const none = await channelsSettingsData(null, { locale: 'zh' })
+    assert.equal(none.workbuddy.checked, false)
+    assert.match(none.workbuddy.subtitle, /国内:未登录/)
+    assert.match(none.workbuddy.subtitle, /国际:未登录/)
+  } finally {
+    resetChannelsSettingsCache()
+    globalThis.fetch = prevFetch
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('settings 条目：channels 摘要用两区探到的登录态计数', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'lfm-settings-entry-'))
+  const prevHome = process.env.DSH_HOME
+  const prevFetch = globalThis.fetch
+  process.env.DSH_HOME = home
+  try {
+    globalThis.fetch = channelOnlineFetch()
+    resetChannelsSettingsCache()
+    const emitted = []
+    const { panel } = makeHost() // 仅为复用 apply 之外的 settings 钩子，下面重新取 settings
+    // 重新建一个带 settings 的 host
+    const strips = {}
+    const panels = {}
+    const ctx = {
+      logger: { info() {}, warn() {} },
+      inject(deps, cb) { cb(ctx) },
+      get(name) { return undefined },
+      dshGo: {
+        strip(id, fn) { strips[id] = fn },
+        panel(id, def) { panels[id] = def },
+        settings(fn) { strips.settings = fn },
+      },
+    }
+    apply(ctx)
+    const out = await strips.settings({}, (v) => emitted.push(v))
+    assert.ok(emitted.length >= 1, 'settings 应 emit 一次')
+    const data = emitted[0]
+    assert.ok(data.channels && typeof data.channels.subtitle === 'string')
+    assert.match(data.channels.subtitle, /已登录/, '应有已登录计数摘要')
+    assert.equal(data.channels.checked, true)
+    if (typeof panel?.data === 'function') { /* noop */ }
+  } finally {
+    resetChannelsSettingsCache()
+    globalThis.fetch = prevFetch
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    rmSync(home, { recursive: true, force: true })
+  }
+})

@@ -8,7 +8,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -20,6 +20,10 @@ import {
   setChannelKey,
   channelCheckin,
   CHANNEL_DEFS,
+  REGION_LABELS,
+  regionLabelOf,
+  isValidRegion,
+  gatewayBase,
 } from '../lib/channels.js'
 
 /** 每个用例一个干净 DSH_HOME（隔离本地凭据文件，保证走网关路径）。 */
@@ -288,4 +292,216 @@ test('CHANNEL_DEFS：5 个通道齐备，含 gateway / authKind 字段', withHom
   for (const def of defs) {
     assert.ok(typeof def.label === 'string' && def.label.length > 0, def.key + ' 应有 label')
   }
+}))
+
+// ── 0.4.0 新增：区域标签 / 区域合法性 / 门关基址 ——
+
+test('regionLabelOf / REGION_LABELS：中英区域名、未收录回 id、空回 default', () => {
+  assert.equal(regionLabelOf('cn', 'zh'), '国内')
+  assert.equal(regionLabelOf('cn', 'en'), 'CN')
+  assert.equal(regionLabelOf('global', 'zh'), '国际')
+  assert.equal(regionLabelOf('global', 'en'), 'Global')
+  assert.equal(regionLabelOf('qoder-cn', 'zh'), '国内')
+  assert.equal(regionLabelOf('qoder', 'en'), 'Qoder Global')
+  assert.equal(regionLabelOf('nope', 'zh'), 'nope', '未知区域原样返回')
+  assert.equal(regionLabelOf('', 'zh'), 'default', '空区域回 default')
+  assert.equal(regionLabelOf(undefined, 'zh'), 'default')
+  assert.ok(REGION_LABELS && typeof REGION_LABELS === 'object')
+  for (const id of ['cn', 'global']) {
+    assert.equal(typeof REGION_LABELS[id].zh, 'string')
+    assert.equal(typeof REGION_LABELS[id].en, 'string')
+  }
+})
+
+test('isValidRegion：只接受通道 regions 列表里的字符串', () => {
+  const wb = CHANNEL_DEFS.find((d) => d.key === 'workbuddy')
+  const qd = CHANNEL_DEFS.find((d) => d.key === 'qoder')
+  assert.equal(isValidRegion(wb, 'cn'), true)
+  assert.equal(isValidRegion(wb, 'global'), true)
+  assert.equal(isValidRegion(wb, 'nope'), false)
+  assert.equal(isValidRegion(wb, ''), false)
+  assert.equal(isValidRegion(wb, undefined), false)
+  assert.equal(isValidRegion(wb, 42), false)
+  assert.equal(isValidRegion(qd, 'qoder-cn'), true)
+  assert.equal(isValidRegion(null, 'cn'), false)
+  assert.equal(isValidRegion({}, 'cn'), false)
+  assert.equal(isValidRegion({ regions: 'cn' }, 'cn'), false, 'regions 非数组时 false，不抛')
+})
+
+test('gatewayBase：FMG_PORT 覆盖优先（合法端口才生效）', () => {
+  const prevPort = process.env.FMG_PORT
+  try {
+    process.env.FMG_PORT = '9000'
+    assert.equal(gatewayBase(), 'http://127.0.0.1:9000')
+    process.env.FMG_PORT = '0'
+    assert.ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(gatewayBase()), '非法端口回落到配置/默认')
+    delete process.env.FMG_PORT
+    assert.ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(gatewayBase()), '无覆盖时也应给出合法基址')
+  } finally {
+    if (prevPort === undefined) delete process.env.FMG_PORT
+    else process.env.FMG_PORT = prevPort
+  }
+})
+
+test('gatewayBase：$DSH_HOME/.free-models-gateway/config.json 的 listen.port 生效，坏配置回 8787', () => {
+  const prevPort = process.env.FMG_PORT
+  const prevHome = process.env.HOME
+  const tmp = mkdtempSync(join(tmpdir(), 'lfm-gw-'))
+  const oldHome = process.env.HOME
+  try {
+    delete process.env.FMG_PORT
+    // 用临时 HOME 屏蔽本机真实 ~/.free-models-gateway/config.json 的影响
+    process.env.HOME = join(tmp, 'home')
+    mkdirSync(join(process.env.HOME, '.free-models-gateway'), { recursive: true })
+    assert.equal(gatewayBase(), 'http://127.0.0.1:8787', '没有任何配置时默认 8787')
+
+    // 没有网关配置（空 HOME）时，落回住所候选：临时 HOME 下也没有 → 8787
+    assert.equal(gatewayBase(), 'http://127.0.0.1:8787')
+
+    const prevDsh = process.env.DSH_HOME
+    process.env.DSH_HOME = join(tmp, 'dsh')
+    mkdirSync(join(process.env.DSH_HOME, '.free-models-gateway'), { recursive: true })
+    writeFileSync(join(process.env.DSH_HOME, '.free-models-gateway', 'config.json'), JSON.stringify({ listen: { host: '127.0.0.1', port: 19001 } }))
+    assert.equal(gatewayBase(), 'http://127.0.0.1:19001', 'DSH_HOME 下的 config listen.port 应生效')
+
+    // 端口非法 → 不采信，回 8787
+    writeFileSync(join(process.env.DSH_HOME, '.free-models-gateway', 'config.json'), JSON.stringify({ listen: { port: 'not-a-port' } }))
+    assert.equal(gatewayBase(), 'http://127.0.0.1:8787', '非法端口回默认')
+    if (prevDsh === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevDsh
+  } finally {
+    if (prevPort === undefined) delete process.env.FMG_PORT
+    else process.env.FMG_PORT = prevPort
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    if (prevHome === undefined) process.env.HOME = oldHome
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('probeChannel：workbuddy 网关返回两区都 logged-in → regions 2 项、signedIn:yes', withHome(async () => {
+  const { fetch } = makeFetch({
+    [CHANNELS_PATH]: channelPayload('workbuddy', [
+      { state: 'logged-in', account: 'cn@example.com', region: 'cn' },
+      { state: 'logged-in', account: 'gl@example.com', region: 'global' },
+    ]),
+  })
+  globalThis.fetch = fetch
+  const res = await probeChannel('workbuddy', { locale: 'zh' })
+  assert.equal(res.signedIn, 'yes')
+  assert.equal(Array.isArray(res.regions), true)
+  assert.equal(res.regions.length, 2)
+  assert.deepEqual(res.regions.map((r) => r.id), ['cn', 'global'])
+  assert.deepEqual(res.regions.map((r) => r.label), ['国内', '国际'])
+  assert.equal(res.regions[0].signedIn, 'yes')
+  assert.equal(res.regions[1].signedIn, 'yes')
+  assert.match(String(res.regions[0].detail), /cn@example\.com/)
+  assert.match(String(res.regions[1].detail), /gl@example\.com/)
+  assert.match(String(res.detail), /cn@example\.com/)
+  assert.match(String(res.detail), /gl@example\.com/)
+  for (const r of res.regions) assert.ok(typeof r.statusText === 'string' && r.statusText.length > 0)
+}))
+
+test('probeChannel：workbuddy 只国内已登录 → 顶层 yes、区域逐区表态', withHome(async () => {
+  const { fetch } = makeFetch({
+    [CHANNELS_PATH]: channelPayload('workbuddy', [
+      { state: 'logged-in', account: 'cn@example.com', region: 'cn' },
+      { state: 'logged-out', region: 'global' },
+    ]),
+  })
+  globalThis.fetch = fetch
+  const res = await probeChannel('workbuddy', { locale: 'zh' })
+  assert.equal(res.signedIn, 'yes')
+  assert.equal(res.regions[0].signedIn, 'yes')
+  assert.equal(res.regions[1].signedIn, 'no')
+  assert.ok(typeof res.regions[1].statusText === 'string' && res.regions[1].statusText.length > 0)
+}))
+
+test('probeChannel：workbuddy 只国际已登录 → 顶层 yes、regions 逐区', withHome(async () => {
+  const { fetch } = makeFetch({
+    [CHANNELS_PATH]: channelPayload('workbuddy', [
+      { state: 'logged-out', region: 'cn' },
+      { state: 'logged-in', account: 'gl@example.com', region: 'global' },
+    ]),
+  })
+  globalThis.fetch = fetch
+  const res = await probeChannel('workbuddy', { locale: 'zh' })
+  assert.equal(res.signedIn, 'yes')
+  assert.equal(res.regions[0].signedIn, 'no')
+  assert.equal(res.regions[1].signedIn, 'yes')
+  assert.match(String(res.detail), /gl@example\.com/)
+}))
+
+test('probeChannel：workbuddy 全未登录 → 顶层 no，regions 两项均 no', withHome(async () => {
+  const { fetch } = makeFetch({
+    [CHANNELS_PATH]: channelPayload('workbuddy', [
+      { state: 'logged-out', region: 'cn' },
+      { state: 'expired', region: 'global' },
+    ]),
+  })
+  globalThis.fetch = fetch
+  const res = await probeChannel('workbuddy', { locale: 'zh' })
+  assert.equal(res.signedIn, 'no')
+  assert.equal(res.regions.length, 2)
+  assert.equal(res.regions[0].signedIn, 'no')
+  assert.equal(res.regions[1].signedIn, 'no')
+}))
+
+test('probeChannel：workbuddy 网关 401 → 不带 regions 假数据，保持 unknown + regions 回退到默认区', withHome(async () => {
+  globalThis.fetch = async () => jsonResponse({ error: 'unauthorized' }, 401)
+  const res = await probeChannel('workbuddy', { locale: 'zh' })
+  assert.equal(res.signedIn, 'unknown')
+  assert.equal(res.gateway, true, '401 说明网关在跑（只是要管理令牌）')
+  assert.ok(Array.isArray(res.regions), 'regions 始终是数组')
+  assert.ok(res.regions.length >= 1)
+}))
+
+test('probeChannel：workbuddy 经宿主 usage 路由兜底（两区并发查询）→ regions 带 label', withHome(async () => {
+  const calls = []
+  globalThis.fetch = async (url) => {
+    calls.push(String(url))
+    const s = String(url)
+    if (s.includes('/api/channels')) return jsonResponse({ error: 'unauthorized' }, 401)
+    if (s.includes('/plugins/dsh-connect-workbuddy/usage') && s.includes('region=cn')) {
+      return jsonResponse({ status: 'signed-in', accounts: [{ email: 'cn@example.com' }] }, 200)
+    }
+    if (s.includes('/plugins/dsh-connect-workbuddy/usage') && s.includes('region=global')) {
+      return jsonResponse({ status: 'signed-out' }, 200)
+    }
+    return jsonResponse({ error: 'not found' }, 404)
+  }
+  const res = await probeChannel('workbuddy', { locale: 'zh' })
+  assert.equal(res.signedIn, 'yes')
+  assert.equal(res.regions.length, 2)
+  assert.equal(res.regions[0].id, 'cn')
+  assert.equal(res.regions[0].label, '国内')
+  assert.equal(res.regions[0].signedIn, 'yes')
+  assert.equal(res.regions[1].id, 'global')
+  assert.equal(res.regions[1].label, '国际')
+  assert.equal(res.regions[1].signedIn, 'no')
+  assert.ok(calls.some((u) => u.includes('region=cn')), '应查询 cn 区')
+  assert.ok(calls.some((u) => u.includes('region=global')), '应查询 global 区')
+  assert.ok(!/网页版|web settings page|web Free Models page/i.test(JSON.stringify(res)), '禁词')
+}))
+
+test('probeChannel：workbuddy usage 两区都无结论 → 仍回 unknown 且不抛', withHome(async () => {
+  globalThis.fetch = async () => jsonResponse({ error: 'not found' }, 404)
+  const res = await probeChannel('workbuddy', { locale: 'zh' })
+  assert.equal(res.signedIn, 'unknown')
+  assert.ok(Array.isArray(res.regions) && res.regions.length >= 1)
+}))
+
+test('startChannelLogin：明确带 region:global → POST body 带 region=global', withHome(async () => {
+  const bodies = []
+  const { fetch } = makeFetch({
+    'POST /api/channels/workbuddy/login': (body) => {
+      bodies.push(body)
+      return { loginId: 'L-1', verificationUrl: 'https://example.com/verify/1', expiresInSec: 900 }
+    },
+  })
+  globalThis.fetch = fetch
+  const res = await startChannelLogin('workbuddy', { region: 'global' })
+  assert.equal(res.ok, true)
+  assert.equal(bodies.length, 1)
+  assert.equal(bodies[0].region, 'global')
 }))

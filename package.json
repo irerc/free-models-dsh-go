@@ -1,6 +1,6 @@
 {
   "name": "local-free-models-dsh-go",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "description": "DSH Go native port of dsh-free-models-suite's Free Models overview: composer strip, a grouped native panel (overview/channels/routing/candidates/models/vendors/quota/tps/login/checkin/config/about), native channel sign-in through the local free-models-gateway (browser OAuth link + poll, API key, check-in), settings entries, and in-process TPS bench (no HTTP, works under DSH Go's owner guard).",
   "main": "lib/index.js",
